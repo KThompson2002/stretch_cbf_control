@@ -14,6 +14,7 @@ ros2 run stretch_ee_vel_control ee_tracking_plot --ros-args -p window_s:=30.0
 """
 import csv
 import os
+import signal
 import threading
 import time
 from collections import deque
@@ -23,7 +24,9 @@ import numpy as np
 import rclpy
 from geometry_msgs.msg import TwistStamped
 from matplotlib.animation import FuncAnimation
+from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
+from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
 from tf2_ros import Buffer, TransformException, TransformListener
 
@@ -204,10 +207,13 @@ def draw(node, axes):
 
 
 def main(args=None):
-    rclpy.init(args=args)
+    # Ctrl-C closes the window instead of rclpy shutting ROS down mid-redraw: save()
+    # then runs with ROS still up, and the spin thread stops before ROS shuts down
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     node = EETrackingPlot()
-    spin = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
-    spin.start()
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
+    threading.Thread(target=executor.spin, daemon=True).start()
 
     fig = plt.figure(figsize=(12, 8))
     gs = fig.add_gridspec(4, 2, width_ratios=[1.6, 1])
@@ -216,14 +222,21 @@ def main(args=None):
     axes.append(fig.add_subplot(gs[:, 1]))
     fig.tight_layout()
 
-    _anim = FuncAnimation(fig, lambda _: draw(node, axes), interval=150,
-                          cache_frame_data=False)
+    stop = threading.Event()
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+
+    def update(_):
+        if stop.is_set():
+            plt.close(fig)   # ends plt.show()
+            return
+        draw(node, axes)
+
+    _anim = FuncAnimation(fig, update, interval=150, cache_frame_data=False)
     try:
         plt.show()
-    except KeyboardInterrupt:
-        pass
     finally:
         node.save(fig)
+        executor.shutdown()
         node.destroy_node()
         rclpy.try_shutdown()
 

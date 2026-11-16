@@ -25,7 +25,7 @@ def generate_launch_description():
         DeclareLaunchArgument("plane", default_value="yz", description="xy, yz or xyz"),
         DeclareLaunchArgument("reference_frame", default_value="odom"),
         DeclareLaunchArgument("sim", default_value="false"),
-        DeclareLaunchArgument("gripper_mode", default_value="latch",
+        DeclareLaunchArgument("gripper_mode", default_value="velocity",
                               description="latch | velocity; must match hardware.gripper_mode"),
         # Only used with sim:=true; on the robot pass these to velocity_sim.launch.py
         DeclareLaunchArgument("use_base", default_value="true"),

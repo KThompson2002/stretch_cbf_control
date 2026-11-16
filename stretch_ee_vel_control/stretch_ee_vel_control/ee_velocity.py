@@ -99,6 +99,7 @@ class SimBackend:
                 "wrist": {n: self.q[n] for n in WRIST},
                 "head": {n: 0.0 for n in HEAD},
                 "gripper": self.gripper,
+                "gripper_effort": math.nan,   # no dynamics in sim
                 "base": tuple(self.base)}
 
     def send(self, qd):
@@ -140,12 +141,29 @@ class HardwareBackend:
         self.gripper = self.r.end_of_arm.get_joint("stretch_gripper")  # None if no gripper
         self.wrist_held = False
         self.jog_target = None  # gripper target while jogging; None when stopped
+        self.effort_key = None  # gripper status key holding effort; found on the first read
+        self.effort_missing = False
 
     def _finger_rad(self, pct):
         # status["pos"] is the motor angle, not the finger angle, so map pos_pct linearly
         # from the commanded open/closed positions onto the display angles.
         (p_open, p_closed), (r_open, r_closed) = self.gripper_pos, self.gripper_rad
         return r_closed + (pct - p_closed) * (r_open - r_closed) / (p_open - p_closed)
+
+    def _gripper_effort(self):
+        """Gripper motor effort from Stretch Body (about % of max current; sign follows the
+        motor direction), or NaN if there is no gripper or its status has no effort key."""
+        if self.gripper is None or self.effort_missing:
+            return math.nan
+        st = self.gripper.status
+        if self.effort_key is None:
+            self.effort_key = next((k for k in ("effort", "effort_pct") if k in st), None)
+            if self.effort_key is None:
+                self.effort_missing = True
+                print("[ee_velocity] gripper status has no 'effort'/'effort_pct' key; "
+                      f"publishing NaN effort. Keys: {sorted(st)}")
+                return math.nan
+        return float(st[self.effort_key])
 
     def tick(self, dt):
         pass
@@ -157,6 +175,7 @@ class HardwareBackend:
                 "wrist": {n: r.end_of_arm.get_joint(s).status["pos"] for n, s in WRIST.items()},
                 "head": {n: r.head.get_joint(s).status["pos"] for n, s in HEAD.items()},
                 "gripper": self._finger_rad(self.gripper.status["pos_pct"]) if self.gripper else 0.0,
+                "gripper_effort": self._gripper_effort(),
                 "base": (b["x"], b["y"], b["theta"])}
 
     def send(self, qd):
@@ -428,6 +447,10 @@ class EEVelocityNode(Node):
                  **s["wrist"], **s["head"], **{n: s["gripper"] for n in FINGERS}}
         js.name = self.kin.joint_names
         js.position = [float(known.get(n, 0.0)) for n in js.name]
+        # Effort is measured only for the gripper (both fingers share its motor); NaN elsewhere.
+        # It must be empty or the same length as name, so every joint gets an entry.
+        effort = {n: s.get("gripper_effort", math.nan) for n in FINGERS}
+        js.effort = [float(effort.get(n, math.nan)) for n in js.name]
         self.js_pub.publish(js)
 
         bx, by, bth = s["base"]
