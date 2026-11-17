@@ -8,6 +8,10 @@ false when ee_velocity is running on the robot.
 plane:=xyz uses the base for x, so the box lives in odom (in base_link the EE x never
 changes when the base drives). For the old planar mode:
   plane:=yz reference_frame:=base_link use_base:=false
+1D line modes hold the other two axes at the latched line, e.g. arm only / lift only:
+  plane:=y reference_frame:=base_link use_base:=false
+  plane:=z reference_frame:=base_link use_base:=false
+plane:=x / plane:=xy use the base for x, so keep reference_frame:=odom.
 """
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
@@ -22,7 +26,8 @@ PKG = "stretch_ee_vel_control"
 
 def generate_launch_description():
     return LaunchDescription([
-        DeclareLaunchArgument("plane", default_value="yz", description="xy, yz or xyz"),
+        DeclareLaunchArgument("plane", default_value="yz",
+                              description="x, y, z (1D line), xy, yz (2D plane) or xyz"),
         DeclareLaunchArgument("reference_frame", default_value="odom"),
         DeclareLaunchArgument("sim", default_value="false"),
         DeclareLaunchArgument("gripper_mode", default_value="velocity",

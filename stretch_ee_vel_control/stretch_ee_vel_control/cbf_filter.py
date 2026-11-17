@@ -4,12 +4,14 @@ CBF safety filter for Stretch EE velocity control.
 
   RelativeMove (input_topic) -> filter -> TwistStamped (output_topic, consumed by ee_velocity)
 
-The EE is constrained to a box (or a plane through it) in reference_frame:
+The EE is constrained to a box (or a plane/line through it) in reference_frame:
+  plane:=x / y / z -> 1D: moves along one axis between its bounds, the other two held
+                      at the latched line
   plane:=xy  -> moves in x/y inside a box, z held at the latched plane
   plane:=yz  -> moves in y/z inside a box, x held at the latched plane
   plane:=xyz -> moves in x/y/z inside a 3D box, nothing held
-Free-axis velocities are clamped by a box CBF; in xy/yz the out-of-plane command is dropped
-and replaced by a PI correction that holds the EE on the plane (enable_plane_hold).
+Free-axis velocities are clamped by a box CBF; commands on held axes are dropped and
+replaced by a PI correction that holds the EE on the latched plane/line (enable_plane_hold).
 For xyz with ee_velocity's use_base_rotation:=false, x is the base driving, y the arm and
 z the lift. Use reference_frame:=odom there: base motion doesn't move the EE in base_link.
 dtheta is passed through as angular velocity about the reference z axis.
@@ -65,7 +67,7 @@ class CBFFilter(Node):
     def __init__(self):
         super().__init__('cbf_filter')
 
-        # Axes the EE may move along: 'xy', 'yz' or 'xyz' (axes of reference_frame)
+        # Axes the EE may move along: 'x', 'y', 'z', 'xy', 'yz' or 'xyz' (axes of reference_frame)
         self.declare_parameter('plane', 'yz')
 
         # Workspace box bounds in reference_frame [metres]. Only the free axes are
@@ -117,19 +119,18 @@ class CBFFilter(Node):
         self.declare_parameter('home_rate_hz', 30.0)
 
         plane = self.get_parameter('plane').value.lower()
-        if plane not in ('xy', 'yz', 'xyz'):
-            raise ValueError(f"plane must be 'xy', 'yz' or 'xyz', got '{plane}'")
+        if plane not in ('x', 'y', 'z', 'xy', 'yz', 'xyz'):
+            raise ValueError(f"plane must be 'x', 'y', 'z', 'xy', 'yz' or 'xyz', got '{plane}'")
         self._axes = [AXES.index(c) for c in plane]
-        # Axis the plane hold pins; None for xyz, where every axis is free.
-        held = {0, 1, 2} - set(self._axes)
-        self._normal = held.pop() if held else None
-        if self._normal is None and self.get_parameter('reference_frame').value == 'base_link':
+        # Axes the plane hold pins: two for a line, one for a plane, none for xyz.
+        self._held = sorted({0, 1, 2} - set(self._axes))
+        if 0 in self._axes and self.get_parameter('reference_frame').value == 'base_link':
             self.get_logger().warn(
-                'xyz in base_link: base driving does not move the EE in this frame, '
+                f'{plane} in base_link: base driving does not move the EE in this frame, '
                 'so the x bounds will not stop it. Use reference_frame:=odom.')
 
-        self._hold_target = None
-        self._hold_integral = 0.0
+        self._hold_target = None             # latched EE position (only held axes used)
+        self._hold_integral = np.zeros(3)
         self._last_cmd_time = None
 
         self._homing = False
@@ -165,7 +166,7 @@ class CBFFilter(Node):
         self.create_service(Trigger, '~/home', self._home_cb,
                             callback_group=MutuallyExclusiveCallbackGroup())
 
-        held = f'holding {AXES[self._normal]}' if self._normal is not None else 'nothing held'
+        held = f'holding {"".join(AXES[i] for i in self._held)}' if self._held else 'nothing held'
         self.get_logger().info(f'CBF filter ready: {plane}, {held}')
 
     def _bounds(self, axis):
@@ -197,8 +198,8 @@ class CBFFilter(Node):
         return v
 
     def _apply_plane_hold(self, v, pos):
-        n = self._normal
-        if n is None:
+        n = self._held
+        if not n:
             return v
         v[n] = 0.0
         if not self.get_parameter('enable_plane_hold').value:
@@ -215,22 +216,22 @@ class CBFFilter(Node):
             dt = (now - self._last_cmd_time).nanoseconds * 1e-9
         self._last_cmd_time = now
 
-        # Fresh start or long gap: latch the plane where the EE is now.
+        # Fresh start or long gap: latch the plane/line where the EE is now.
         if self._hold_target is None or dt is None or dt > self.get_parameter('hold_relatch_s').value:
-            self._hold_target = pos[n]
-            self._hold_integral = 0.0
+            self._hold_target = pos.copy()
+            self._hold_integral[:] = 0.0
 
-        error = self._hold_target - pos[n]
+        error = self._hold_target[n] - pos[n]
         # Reject stale dt (long gap) — don't integrate over it.
         if ki != 0.0 and dt is not None and 0.0 < dt < 0.2:
-            self._hold_integral = _clamp(
-                self._hold_integral + error * dt, -i_clamp, i_clamp)
+            self._hold_integral[n] = np.clip(
+                self._hold_integral[n] + error * dt, -i_clamp, i_clamp)
 
-        v[n] = _clamp(kp * error + ki * self._hold_integral, -corr_max, corr_max)
+        v[n] = np.clip(kp * error + ki * self._hold_integral[n], -corr_max, corr_max)
         return v
 
     def _home_position(self, pos):
-        """Home target in reference_frame; the plane-normal axis stays where it is."""
+        """Home target in reference_frame; held axes stay where they are."""
         m = self.get_parameter('home_margin').value
         target = pos.copy()
         for i in self._axes:
@@ -312,15 +313,12 @@ class CBFFilter(Node):
         for i in self._axes:
             lo[i], hi[i] = self._bounds(i)
 
-        # In xy/yz the box is flat: draw it at the latched plane if available;
-        # otherwise at the current EE position; otherwise at 0 as a last resort.
-        if self._normal is not None:
-            if self._hold_target is not None:
-                offset = self._hold_target
-            else:
-                pos = self._get_ee_position()
-                offset = pos[self._normal] if pos is not None else 0.0
-            lo[self._normal] = hi[self._normal] = offset
+        # In plane/line modes the box is flat: draw it at the latched plane/line if
+        # available; otherwise at the current EE position; otherwise at 0 as a last resort.
+        if self._held:
+            ref = self._hold_target if self._hold_target is not None else self._get_ee_position()
+            for i in self._held:
+                lo[i] = hi[i] = ref[i] if ref is not None else 0.0
 
         def point(p):
             return Point(x=float(p[0]), y=float(p[1]), z=float(p[2]))
