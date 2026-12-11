@@ -80,6 +80,7 @@ class SimBackend:
         self.gripper = gripper_rad[0]
         self.base = [0.0, 0.0, 0.0]  # x, y, theta in odom
         self.qd = np.zeros(7)
+        self.last_goal = 0
         lo, hi = kin.limits(ARM[0])
         self.lim = {"lift": kin.limits("joint_lift"), "arm": (4 * lo, 4 * hi),
                     **{n: kin.limits(n) for n in WRIST}}
@@ -143,6 +144,7 @@ class HardwareBackend:
         self.jog_target = None  # gripper target while jogging; None when stopped
         self.effort_key = None  # gripper status key holding effort; found on the first read
         self.effort_missing = False
+        self.last_goal = 0
 
     def _finger_rad(self, pct):
         # status["pos"] is the motor angle, not the finger angle, so map pos_pct linearly
@@ -213,15 +215,16 @@ class HardwareBackend:
         lo, hi = min(p_open, p_closed), max(p_open, p_closed)
         measured = float(self.gripper.status["pos_pct"])
         if d == 0:
-            target = min(max(measured, lo), hi)
-            self.jog_target = None
-        else:
-            if self.jog_target is None:
-                self.jog_target = measured
-            step = d * stroke_rate * dt * (p_open - p_closed)   # +d is toward open
-            target = min(max(self.jog_target + step, measured - max_lead), measured + max_lead)
-            target = min(max(target, lo), hi)
-            self.jog_target = target
+            # target = min(max(measured, lo), hi)
+            self.jog_target = None # keep last goal
+            return True
+        if self.jog_target is None:
+            start = self.last_goal if self.last_goal is not None else measured
+            self.jog_target = min(max(start, measured - max_lead), measured + max_lead)
+        # calculate step
+        step = d * stroke_rate * dt * (p_open - p_closed)
+        target = min(max(self.jog_target + step, measured - max_lead), measured + max_lead)
+        self.jog_target = self.last_goal = min(max(target, lo), hi)
         self.r.end_of_arm.move_to("stretch_gripper", target)
         self.r.push_command()
         return True
@@ -261,17 +264,17 @@ class EEVelocityNode(Node):
         self.declare_parameter("sim_initial_lift", 0.6)
         self.declare_parameter("sim_initial_arm", 0.1)
         self.declare_parameter("urdf_path", "")
-        self.declare_parameter("gripper_open_pos", 50.0)      # Stretch Body gripper units (~-100..100)
-        self.declare_parameter("gripper_closed_pos", -50.0)
-        self.declare_parameter("gripper_open_rad", 1.0)       # finger angle shown in RViz
+        self.declare_parameter("gripper_open_pos", 100.0)      # Stretch Body gripper units (~-100..100)
+        self.declare_parameter("gripper_closed_pos", 0.0)
+        self.declare_parameter("gripper_open_rad", 0.2)       # finger angle shown in RViz
         self.declare_parameter("gripper_closed_rad", 0.0)
         # ~/gripper_dir jogging (velocity gripper mode): speed in Stretch Body gripper
         # units/s, and how far the target may lead the measured position (anti-windup).
-        self.declare_parameter("gripper_speed", 50.0)
-        self.declare_parameter("gripper_max_lead", 10.0)
+        self.declare_parameter("gripper_speed", 200.0)
+        self.declare_parameter("gripper_max_lead", 60.0)
         # Hold the wrist at a fixed pose instead of using it in the IK. Yaw/pitch/roll [rad].
         self.declare_parameter("hold_wrist", True)
-        self.declare_parameter("wrist_hold_pose", [0.0, 0.0, 0.0])
+        self.declare_parameter("wrist_hold_pose", [0.0, 0.0, 1.57])
         # self.declare_parameter("kin", None)
         # self.declare_parameter("backend", None)
 
