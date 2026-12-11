@@ -26,7 +26,8 @@ gripper is not filtered. gripper_mode picks what RelativeMove.gripper means:
 
 ~/home (std_srvs/Trigger) drives the EE to the home corner of the box (home_<axis> picks
 min/max/center per in-plane axis, pulled home_margin inside since the CBF never quite
-reaches an edge) and returns once it arrives or times out. While homing, incoming
+reaches an edge, or random: a fresh uniform draw between the margin-inset bounds on every
+call, e.g. home_y:=max home_z:=random) and returns once it arrives or times out. While homing, incoming
 RelativeMove commands are dropped, so homing takes priority.
 """
 import threading
@@ -75,11 +76,12 @@ class CBFFilter(Node):
         # base_link wherever the base started.
         self.declare_parameter('x_min', -0.3)
         self.declare_parameter('x_max', 0.1)
-        self.declare_parameter('y_min', -0.9)
+        # self.declare_parameter('y_min', -0.9)
+        self.declare_parameter('y_min', -0.75)
         self.declare_parameter('y_max', -0.4)
-        self.declare_parameter('z_min', 0.825)
-        self.declare_parameter('z_max', 1.05)
-        # self.declare_parameter('z_max', 1.2)
+        self.declare_parameter('z_min', 0.8)
+        # self.declare_parameter('z_max', 1.05)
+        self.declare_parameter('z_max', 1.1)
 
         # CBF decay rate α: higher values brake harder near boundaries
         self.declare_parameter('cbf_alpha', 1.1)
@@ -103,7 +105,9 @@ class CBFFilter(Node):
         self.declare_parameter('hold_relatch_s', 0.5)
 
         # Homing
-        #   home_x/y/z:     'min', 'max' or 'center' of the box (free axes only)
+        #   home_x/y/z:     'min', 'max', 'center' or 'random' (uniform in the
+        #                   margin-inset bounds, redrawn each call) (free axes only)
+        #   home_seed:      seed for 'random' homing; -1 seeds from the OS
         #   home_margin:    m, how far inside the box edge the home target sits
         #   home_kp:        1/s, proportional gain toward the target
         #   home_speed_max: m/s, cap on homing speed (straight line, direction kept)
@@ -117,6 +121,7 @@ class CBFFilter(Node):
         self.declare_parameter('home_tolerance', 0.01)
         self.declare_parameter('home_timeout_s', 30.0)
         self.declare_parameter('home_rate_hz', 30.0)
+        self.declare_parameter('home_seed', -1)
 
         plane = self.get_parameter('plane').value.lower()
         if plane not in ('x', 'y', 'z', 'xy', 'yz', 'xyz'):
@@ -138,6 +143,8 @@ class CBFFilter(Node):
         self._home_deadline = 0.0
         self._home_done = threading.Event()
         self._home_result = (False, '')
+        seed = self.get_parameter('home_seed').value
+        self._home_rng = np.random.default_rng(None if seed < 0 else seed)
 
         self._gripper_closed = None  # last state forwarded; None until the first command
         self._gripper_mode = self.get_parameter('gripper_mode').value.lower()
@@ -243,8 +250,11 @@ class CBFFilter(Node):
                 target[i] = hi - m
             elif side == 'center':
                 target[i] = 0.5 * (lo + hi)
+            elif side == 'random':
+                target[i] = self._home_rng.uniform(lo + m, hi - m)
             else:
-                raise ValueError(f"home_{AXES[i]} must be 'min', 'max' or 'center', got '{side}'")
+                raise ValueError(
+                    f"home_{AXES[i]} must be 'min', 'max', 'center' or 'random', got '{side}'")
         return target
 
     def _finish_homing(self, success, message):

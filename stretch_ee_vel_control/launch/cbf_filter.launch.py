@@ -12,6 +12,9 @@ changes when the base drives). For the old planar mode:
   plane:=y reference_frame:=base_link use_base:=false
   plane:=z reference_frame:=base_link use_base:=false
 plane:=x / plane:=xy use the base for x, so keep reference_frame:=odom.
+Homing goes to the retracted (y max) / lowest (z min) corner by default; for a random
+lift height each reset, keeping the retracted y corner:
+  plane:=yz reference_frame:=base_link use_base:=false home_z:=random
 """
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
@@ -32,6 +35,10 @@ def generate_launch_description():
         DeclareLaunchArgument("sim", default_value="false"),
         DeclareLaunchArgument("gripper_mode", default_value="velocity",
                               description="latch | velocity; must match hardware.gripper_mode"),
+        DeclareLaunchArgument("home_y", default_value="max",
+                              description="min | max | center | random"),
+        DeclareLaunchArgument("home_z", default_value="min",
+                              description="min | max | center | random"),
         # Only used with sim:=true; on the robot pass these to velocity_sim.launch.py
         DeclareLaunchArgument("use_base", default_value="true"),
         DeclareLaunchArgument("use_base_rotation", default_value="false"),
@@ -52,7 +59,9 @@ def generate_launch_description():
             package=PKG, executable="cbf_filter",
             parameters=[{"plane": LaunchConfiguration("plane"),
                          "reference_frame": LaunchConfiguration("reference_frame"),
-                         "gripper_mode": LaunchConfiguration("gripper_mode")}],
+                         "gripper_mode": LaunchConfiguration("gripper_mode"),
+                         "home_y": LaunchConfiguration("home_y"),
+                         "home_z": LaunchConfiguration("home_z")}],
             output="screen",
         ),
 
